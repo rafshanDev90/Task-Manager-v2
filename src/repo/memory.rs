@@ -3,11 +3,11 @@
 use std::collections::HashMap;
 
 use async_trait::async_trait;
-use chrono::{DateTime, TimeDelta, Utc};
 use tokio::sync::RwLock;
 use uuid::Uuid;
 
 use crate::domain::{NewTask, Task, TaskFilter, TaskPatch, TaskRepo, TaskRepoError};
+use crate::repo::next_updated_at;
 
 /// A task repository backed by a `HashMap` guarded by a Tokio `RwLock`.
 #[derive(Debug, Default)]
@@ -120,23 +120,11 @@ impl TaskRepo for MemoryTaskRepo {
     }
 }
 
-/// Returns a timestamp strictly later than `previous`, even when the system
-/// clock has coarse resolution.
-fn next_updated_at(previous: DateTime<Utc>) -> DateTime<Utc> {
-    let now = Utc::now();
-
-    if now > previous {
-        now
-    } else {
-        previous + TimeDelta::microseconds(1)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::domain::TaskStatus;
-    use chrono::TimeZone;
+    use chrono::{DateTime, TimeZone, Utc};
 
     fn new_task(title: &str) -> NewTask {
         NewTask::new(title)
