@@ -4,13 +4,15 @@
 //! the concrete database implementation.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::routing::get;
 use axum::{Json, Router};
 use serde::Deserialize;
+use tower_http::cors::CorsLayer;
 use uuid::Uuid;
 
 use crate::domain::{NewTask, Task, TaskFilter, TaskPatch, TaskRepo, TaskStatus};
@@ -24,6 +26,18 @@ const LOCAL_USER: &str = "local";
 const DEFAULT_LIMIT: u32 = 20;
 const MAX_LIMIT: u32 = 100;
 
+/// CORS policy for the SvelteKit dev server.
+fn cors_layer() -> CorsLayer {
+    CorsLayer::new()
+        .allow_origin([
+            HeaderValue::from_static("http://localhost:5173"),
+            HeaderValue::from_static("http://127.0.0.1:5173"),
+        ])
+        .allow_methods([Method::GET, Method::POST, Method::PATCH, Method::DELETE])
+        .allow_headers([header::CONTENT_TYPE, header::ACCEPT])
+        .max_age(Duration::from_secs(86_400))
+}
+
 /// Builds the application router.
 pub fn router(repo: Repo) -> Router {
     Router::new()
@@ -33,6 +47,7 @@ pub fn router(repo: Repo) -> Router {
             get(get_task).patch(patch_task).delete(delete_task),
         )
         .with_state(repo)
+        .layer(cors_layer())
 }
 
 #[derive(Debug, Deserialize)]
@@ -399,5 +414,100 @@ mod tests {
         .await;
         assert_eq!(status, StatusCode::NOT_FOUND);
         assert_eq!(body["error"], "not_found");
+    }
+
+    const FRONTEND_ORIGIN: &str = "http://localhost:5173";
+
+    fn allow_origin(response: &axum::response::Response) -> Option<&str> {
+        response
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_ORIGIN)
+            .and_then(|value| value.to_str().ok())
+    }
+
+    #[tokio::test]
+    async fn cors_preflight_for_create_is_allowed() {
+        let request = Request::builder()
+            .method("OPTIONS")
+            .uri("/api/v1/tasks")
+            .header(header::ORIGIN, FRONTEND_ORIGIN)
+            .header(header::ACCESS_CONTROL_REQUEST_METHOD, "POST")
+            .header(header::ACCESS_CONTROL_REQUEST_HEADERS, "content-type")
+            .body(Body::empty())
+            .unwrap();
+
+        let response = app().oneshot(request).await.expect("router call failed");
+
+        assert!(response.status().is_success());
+        assert_eq!(allow_origin(&response), Some(FRONTEND_ORIGIN));
+
+        let allowed_methods = response
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_METHODS)
+            .and_then(|value| value.to_str().ok())
+            .expect("missing Access-Control-Allow-Methods");
+        assert!(allowed_methods.contains("POST"));
+
+        let allowed_headers = response
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_HEADERS)
+            .and_then(|value| value.to_str().ok())
+            .expect("missing Access-Control-Allow-Headers");
+        assert!(
+            allowed_headers
+                .to_ascii_lowercase()
+                .contains("content-type")
+        );
+    }
+
+    #[tokio::test]
+    async fn cors_preflight_for_patch_is_allowed() {
+        let request = Request::builder()
+            .method("OPTIONS")
+            .uri("/api/v1/tasks/01930000-0000-7000-8000-000000000000")
+            .header(header::ORIGIN, FRONTEND_ORIGIN)
+            .header(header::ACCESS_CONTROL_REQUEST_METHOD, "PATCH")
+            .header(header::ACCESS_CONTROL_REQUEST_HEADERS, "content-type")
+            .body(Body::empty())
+            .unwrap();
+
+        let response = app().oneshot(request).await.expect("router call failed");
+
+        assert!(response.status().is_success());
+        assert_eq!(allow_origin(&response), Some(FRONTEND_ORIGIN));
+
+        let allowed_methods = response
+            .headers()
+            .get(header::ACCESS_CONTROL_ALLOW_METHODS)
+            .and_then(|value| value.to_str().ok())
+            .expect("missing Access-Control-Allow-Methods");
+        assert!(allowed_methods.contains("PATCH"));
+    }
+
+    #[tokio::test]
+    async fn cors_headers_are_added_to_normal_responses() {
+        let request = Request::builder()
+            .uri("/api/v1/tasks")
+            .header(header::ORIGIN, FRONTEND_ORIGIN)
+            .body(Body::empty())
+            .unwrap();
+
+        let response = app().oneshot(request).await.expect("router call failed");
+
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(allow_origin(&response), Some(FRONTEND_ORIGIN));
+    }
+
+    #[tokio::test]
+    async fn cors_rejects_unknown_origin() {
+        let request = Request::builder()
+            .uri("/api/v1/tasks")
+            .header(header::ORIGIN, "http://evil.example")
+            .body(Body::empty())
+            .unwrap();
+
+        let response = app().oneshot(request).await.expect("router call failed");
+
+        assert!(allow_origin(&response).is_none());
     }
 }
